@@ -104,15 +104,14 @@ client_hits: dict = defaultdict(deque)
 
 @app.middleware("http")
 async def rate_limiter(request: Request, call_next):
-    # Never rate-limit CORS preflight requests
+    # Don't rate-limit CORS preflight requests
     if request.method == "OPTIONS":
         return await call_next(request)
 
-    # Use X-Client-Id if present; otherwise fall back to the client IP
+    # Per-client bucket
     client_id = request.headers.get("X-Client-Id")
     if not client_id:
-        client = request.client.host if request.client else "anonymous"
-        client_id = client
+        client_id = request.client.host if request.client else "anonymous"
 
     now = time.time()
 
@@ -124,16 +123,20 @@ async def rate_limiter(request: Request, call_next):
             hits.popleft()
 
         if len(hits) >= RATE_LIMIT:
-            retry_after = max(1, int(RATE_WINDOW - (now - hits[0])) + 1)
+            retry_after = max(
+                1,
+                int(RATE_WINDOW - (now - hits[0]))
+            )
 
             return Response(
                 content='{"detail":"Rate limit exceeded"}',
                 status_code=429,
                 media_type="application/json",
                 headers={
+                    # IMPORTANT
                     "Retry-After": str(retry_after),
 
-                    # CORS headers so browsers can read the response
+                    # CORS
                     "Access-Control-Allow-Origin": "*",
                     "Access-Control-Allow-Methods": "*",
                     "Access-Control-Allow-Headers": "*",
@@ -144,7 +147,6 @@ async def rate_limiter(request: Request, call_next):
 
     response = await call_next(request)
 
-    # Ensure every normal response also contains CORS headers
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "*"
     response.headers["Access-Control-Allow-Headers"] = "*"
